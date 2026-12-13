@@ -97,6 +97,18 @@ async function api(url, options) {
   return res.json();
 }
 
+// Listes mises de côté aujourd'hui (tout redevient actif le lendemain)
+function readOff() {
+  try {
+    const v = JSON.parse(localStorage.getItem("linguaai_off"));
+    return v && v.date===new Date().toDateString() ? v.off : [];
+  } catch { return []; }
+}
+
+function writeOff(off) {
+  try { localStorage.setItem("linguaai_off", JSON.stringify({date:new Date().toDateString(), off})); } catch {}
+}
+
 async function callAI(body) {
   const res = await apiFetch(API_URL, { method:"POST", body: JSON.stringify(body) });
   if (!res.ok) {
@@ -168,6 +180,23 @@ function App() {
   const synthRef = React.useRef(window.speechSynthesis);
 
   React.useEffect(() => { bottomRef.current?.scrollIntoView({behavior:"smooth"}); }, [messages, loading]);
+
+  // À l'ouverture : toutes les listes sont actives, sauf celles décochées aujourd'hui
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const off = readOff();
+        const all = await api("/api/lists");
+        const loaded = await Promise.all(all.filter(l=>!off.includes(l.id)).map(async l=>{
+          const data = await api(`/api/lists/${l.id}`);
+          return {id:l.id, name:data.name, words:data.words};
+        }));
+        setActiveLists(p=>[...p, ...loaded.filter(l=>!p.some(x=>x.id===l.id))]);
+      } catch(e) {
+        setImportMsg(`❌ Listes non chargées : ${e.message}`);
+      }
+    })();
+  }, []);
 
   const seenQuiz = React.useRef([]);
   const seenOral = React.useRef([]);
@@ -295,7 +324,12 @@ function App() {
 
   async function toggleList(item) {
     setListsErr("");
-    if (isActive(item.id)) { setActiveLists(p=>p.filter(l=>l.id!==item.id)); return; }
+    if (isActive(item.id)) {
+      setActiveLists(p=>p.filter(l=>l.id!==item.id));
+      writeOff([...new Set([...readOff(), item.id])]);
+      return;
+    }
+    writeOff(readOff().filter(id=>id!==item.id));
     try {
       const data = await api(`/api/lists/${item.id}`);
       setActiveLists(p=>[...p.filter(l=>l.id!==item.id),{id:item.id, name:data.name, words:data.words}]);
@@ -599,7 +633,7 @@ function App() {
         <div style={{position:"fixed",inset:0,background:"#000a",zIndex:50,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setListsOpen(false)}>
           <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:16,padding:20,maxWidth:480,width:"100%",maxHeight:"80vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
             <div style={{fontWeight:700,fontSize:16,color:ACC,marginBottom:6}}>📚 Mes listes</div>
-            <div style={{fontSize:12,color:TXTS,marginBottom:14}}>Tu peux activer plusieurs listes en même temps. Actives : {activeLists.length} ({vocab.length} mots sans doublons)</div>
+            <div style={{fontSize:12,color:TXTS,marginBottom:14}}>Toutes les listes sont actives par défaut. Désactive celles que tu ne veux pas aujourd'hui. Actives : {activeLists.length} ({vocab.length} mots sans doublons)</div>
             {listsErr && <div style={{color:"#fca5a5",fontSize:13,marginBottom:10}}>{listsErr}</div>}
             {lists===null && <div style={{color:TXTS,fontSize:13}}>Chargement…</div>}
             {lists && lists.length===0 && !listsErr && <div style={{color:TXTS,fontSize:13}}>Aucune liste pour l'instant. Importe un fichier.</div>}
