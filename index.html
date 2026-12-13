@@ -75,18 +75,37 @@ const QUIZ_THEMES = ["idioms and expressions","verbs","adjectives","conjunctions
 const ORAL_THEMES = ["Ma journée de travail","Un voyage de rêve","La technologie et l'avenir","Mon film préféré","Les défis de la vie moderne","Une personne qui m'inspire","Mes ambitions professionnelles","La cuisine et les traditions","Le sport et la santé","L'énergie et l'environnement","Une rencontre inattendue","Les réseaux sociaux","Un souvenir d'enfance","L'argent et l'indépendance","La musique","Une panne et ses leçons","La ville contre la campagne","Apprendre une langue","Un projet entrepreneurial","Une décision difficile"];
 const ORAL_STYLES = ["a personal story","a short opinion piece","a vivid description","an anecdote with humor","a news-style paragraph","advice to a friend","a reflective monologue"];
 
+const BAD_PASSWORD = "Mot de passe incorrect.";
+let appPassword = "";
+try { appPassword = localStorage.getItem("linguaai_pwd") || ""; } catch {}
+
+function setPassword(p) {
+  appPassword = p;
+  try { p ? localStorage.setItem("linguaai_pwd", p) : localStorage.removeItem("linguaai_pwd"); } catch {}
+}
+
+function apiFetch(url, options={}) {
+  return fetch(url, {...options, headers:{"Content-Type":"application/json","X-App-Password":encodeURIComponent(appPassword)}});
+}
+
+async function api(url, options) {
+  const res = await apiFetch(url, options);
+  if (!res.ok) {
+    const err = await res.json().catch(()=>({}));
+    throw new Error(typeof err.detail === "string" ? err.detail : `Erreur ${res.status}`);
+  }
+  return res.json();
+}
+
 async function callAI(body) {
-  const res = await fetch(API_URL, {
-    method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify(body),
-  });
+  const res = await apiFetch(API_URL, { method:"POST", body: JSON.stringify(body) });
   if (!res.ok) {
     const err = await res.json().catch(()=>({}));
     const detail = typeof err.detail === "string" ? err.detail : "";
     if (/credit balance|too low|billing/i.test(detail)) {
       throw new Error("Crédit API épuisé. Recharge sur console.anthropic.com (Plans & Billing), puis réessaie.");
     }
+    if (detail === BAD_PASSWORD) { setPassword(""); location.reload(); }
     if (res.status === 401) throw new Error("Clé API invalide ou manquante. Vérifie la clé sur le serveur.");
     if (res.status === 429) throw new Error("Trop de requêtes en peu de temps. Patiente quelques secondes et réessaie.");
     if (res.status === 529 || res.status >= 500) throw new Error("Le service est momentanément indisponible. Réessaie dans un instant.");
@@ -117,6 +136,10 @@ function App() {
   const [loading, setLoading] = React.useState(false);
   const [feedback, setFeedback] = React.useState([]);
   const [vocab, setVocab] = React.useState([]);
+  const [listsOpen, setListsOpen] = React.useState(false);
+  const [lists, setLists] = React.useState(null);
+  const [listsErr, setListsErr] = React.useState("");
+  const [activeList, setActiveList] = React.useState(null);
   const [cefr, setCefr] = React.useState("A2");
   const [stats, setStats] = React.useState({grammar:40,vocabulary:30,fluency:25,msgs:0,corrections:0,quizDone:0});
   const [objectives, setObjectives] = React.useState(["Maîtriser les idioms courants","Élargir le vocabulaire académique (TOEFL)","Améliorer la fluidité conversationnelle"]);
@@ -230,12 +253,62 @@ function App() {
           const ws=wb.Sheets[wb.SheetNames[0]];
           words=S.utils.sheet_to_json(ws,{header:1}).flat().filter(v=>typeof v==="string"&&v.trim().length>1).map(v=>({word:v.trim()}));
         }
-        setVocab(words); setImportMsg(`✅ ${words.length} mots importés !`);
-        setTimeout(()=>setImportMsg(""),4000);
+        if (!words.length) { setImportMsg("❌ Aucun mot trouvé dans ce fichier."); return; }
+        saveList(file.name, words);
       } catch { setImportMsg("❌ Erreur de lecture."); }
     };
     name.endsWith(".csv")||name.endsWith(".txt")||name.endsWith(".md") ? reader.readAsText(file) : reader.readAsArrayBuffer(file);
     e.target.value="";
+  }
+
+  function flash(msg) {
+    setImportMsg(msg);
+    setTimeout(()=>setImportMsg(""),5000);
+  }
+
+  async function saveList(fileName, words) {
+    const kept = words.slice(0,5000).map(v=>v.word.slice(0,200));
+    const title = fileName.slice(0,200);
+    setVocab(kept.map(w=>({word:w})));
+    setImportMsg("✅ Sauvegarde en cours…");
+    try {
+      const {id} = await api("/api/lists", {method:"POST", body:JSON.stringify({name:title, words:kept})});
+      setActiveList({id, name:title});
+      flash(`✅ ${kept.length} mots importés et sauvegardés !`);
+    } catch(e) {
+      setActiveList(null);
+      flash(`❌ Mots utilisables, mais non sauvegardés : ${e.message}`);
+    }
+  }
+
+  async function loadLists() {
+    setLists(null); setListsErr("");
+    try { setLists(await api("/api/lists")); }
+    catch(e) { setLists([]); setListsErr(e.message); }
+  }
+
+  function openLists() { setListsOpen(true); loadLists(); }
+
+  async function chooseList(item) {
+    setListsErr("");
+    try {
+      const data = await api(`/api/lists/${item.id}`);
+      setVocab(data.words.map(w=>({word:w})));
+      setActiveList({id:item.id, name:data.name});
+      seenQuiz.current = [];
+      setListsOpen(false);
+      flash(`✅ Liste « ${data.name} » activée (${data.words.length} mots)`);
+    } catch(e) { setListsErr(e.message); }
+  }
+
+  async function removeList(item) {
+    if (!confirm(`Supprimer définitivement « ${item.name} » ?`)) return;
+    setListsErr("");
+    try {
+      await api(`/api/lists/${item.id}`, {method:"DELETE"});
+      setLists(p=>p.filter(l=>l.id!==item.id));
+      if (activeList?.id===item.id) { setVocab([]); setActiveList(null); }
+    } catch(e) { setListsErr(e.message); }
   }
 
   async function genJournal() {
@@ -330,6 +403,7 @@ function App() {
           </select>
           <button onClick={()=>fileRef.current?.click()} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${BORDER}`,background:CARD2,color:TXT,cursor:"pointer"}}>📂 xlsx / csv / txt / md</button>
           <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv,.txt,.md" style={{display:"none"}} onChange={handleImport} />
+          <button onClick={openLists} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${BORDER}`,background:CARD2,color:TXT,cursor:"pointer"}}>📚 Mes listes</button>
           <button onClick={genJournal} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${BORDER}`,background:CARD2,color:TXT,cursor:"pointer"}}>📓 Journal</button>
           <button className="mob-toggle" onClick={()=>setPanelOpen(p=>!p)} style={{display:"none",fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${ACC}44`,background:ACC+"18",color:ACC,cursor:"pointer"}}>📊 {panelOpen?"Masquer stats":"Stats"}</button>
         </div>
@@ -519,6 +593,29 @@ function App() {
         )}
       </div>
 
+      {/* Mes listes */}
+      {listsOpen && (
+        <div style={{position:"fixed",inset:0,background:"#000a",zIndex:50,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setListsOpen(false)}>
+          <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:16,padding:20,maxWidth:480,width:"100%",maxHeight:"80vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
+            <div style={{fontWeight:700,fontSize:16,color:ACC,marginBottom:14}}>📚 Mes listes</div>
+            {listsErr && <div style={{color:"#fca5a5",fontSize:13,marginBottom:10}}>{listsErr}</div>}
+            {lists===null && <div style={{color:TXTS,fontSize:13}}>Chargement…</div>}
+            {lists && lists.length===0 && !listsErr && <div style={{color:TXTS,fontSize:13}}>Aucune liste pour l'instant. Importe un fichier.</div>}
+            {lists && lists.map(l=>(
+              <div key={l.id} style={{display:"flex",gap:8,alignItems:"center",marginBottom:8,padding:12,borderRadius:10,background:CARD2,border:`1px solid ${activeList?.id===l.id?ACC:BORDER}`}}>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:13,color:TXT,wordBreak:"break-word"}}>{l.name}</div>
+                  <div style={{fontSize:11,color:TXTT}}>{new Date(l.created_at).toLocaleDateString("fr-FR")} · {l.count} mots{activeList?.id===l.id?" · active":""}</div>
+                </div>
+                <button onClick={()=>chooseList(l)} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${ACC}`,background:ACC+"22",color:ACC,cursor:"pointer"}}>Utiliser</button>
+                <button onClick={()=>removeList(l)} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:"1px solid #7f1d1d",background:"#450a0a",color:"#fca5a5",cursor:"pointer"}}>Supprimer</button>
+              </div>
+            ))}
+            <button onClick={()=>setListsOpen(false)} style={{marginTop:8,fontSize:13,padding:"6px 16px",borderRadius:8,border:`1px solid ${BORDER}`,background:CARD2,color:TXT,cursor:"pointer"}}>Fermer</button>
+          </div>
+        </div>
+      )}
+
       {/* Journal modal */}
       {journalOpen && (
         <div style={{position:"fixed",inset:0,background:"#000a",zIndex:50,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setJournalOpen(false)}>
@@ -539,7 +636,40 @@ function App() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+function Root() {
+  const [state, setState] = React.useState("checking");
+  const [value, setValue] = React.useState("");
+  const [msg, setMsg] = React.useState("");
+
+  async function check() {
+    setState("checking"); setMsg("");
+    try { await api("/api/check"); setState("ok"); }
+    catch(e) {
+      if (e.message===BAD_PASSWORD) { if (appPassword) setMsg(BAD_PASSWORD); setPassword(""); }
+      else setMsg("Serveur injoignable. Réessaie dans un instant.");
+      setState("login");
+    }
+  }
+
+  React.useEffect(()=>{ check(); },[]);
+
+  if (state==="ok") return <App/>;
+
+  return (
+    <div style={{fontFamily:"Georgia,serif",background:DARK,color:TXT,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      <form onSubmit={e=>{e.preventDefault(); if(value) setPassword(value); check();}} style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:16,padding:24,width:"100%",maxWidth:340}}>
+        <div style={{fontWeight:700,fontSize:20,color:ACC,marginBottom:14}}>LinguaAI</div>
+        {state==="checking" ? <div style={{color:TXTS,fontSize:13}}>Connexion… (jusqu'à 1 minute si le serveur était en veille)</div> : <div>
+          <input type="password" value={value} onChange={e=>setValue(e.target.value)} placeholder="Mot de passe" autoFocus style={{width:"100%",boxSizing:"border-box",fontSize:16,padding:"10px 12px",borderRadius:8,border:`1px solid ${BORDER}`,background:CARD2,color:TXT,marginBottom:10}}/>
+          {msg && <div style={{color:"#fca5a5",fontSize:13,marginBottom:10}}>{msg}</div>}
+          <button type="submit" style={{width:"100%",fontSize:14,padding:"10px",borderRadius:8,border:`1px solid ${ACC}`,background:ACC+"22",color:ACC,cursor:"pointer"}}>Entrer</button>
+        </div>}
+      </form>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<Root/>);
   </script>
 </body>
 </html>
