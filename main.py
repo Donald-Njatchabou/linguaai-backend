@@ -94,7 +94,8 @@ def run_query(sql, params=()):
 
 @app.get("/")
 def serve_frontend():
-    return FileResponse(BASE_DIR / "index.html")
+    # no-cache : le navigateur vérifie à chaque ouverture s'il y a une nouvelle version
+    return FileResponse(BASE_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/check", dependencies=[Depends(require_password)])
