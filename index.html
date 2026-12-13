@@ -220,7 +220,7 @@ function App() {
     setInput("");
     setLoading(true);
     inputRef.current?.focus();
-    const vocabHint = vocab.length>0 ? `\n\nUser's vocabulary list (weave naturally): ${sample(vocab,25).map(v=>v.word).join(", ")}.` : "";
+    const vocabHint = vocab.length>0 ? `\n\nUser's vocabulary list: ${sample(vocab,25).map(v=>v.word).join(", ")}.\nIn every natural reply, use 3 to 5 words or expressions from this list, choosing those that fit the conversation and are real ${lang.label} words. Wrap each of them in double asterisks, like **word**. Do not use double asterisks for anything else.` : "";
     const history = [...messages,userMsg].slice(-12).map(m=>({role:m.role==="assistant"?"assistant":"user",content:m.text}));
     const sys = `You are LinguaAI — the user's absolute best friend AND the world's greatest language tutor. Warm, witty, intellectually stimulating, deeply human. Target language: ${lang.label}. Always reply naturally in ${lang.label}.\n\nAfter your natural reply, append:\n\n---FEEDBACK---\nList feedback items (✅ praise, ⚠️ corrections), 1-4 items max.\n\n---SCORES---\nJSON only: {"grammar":65,"vocabulary":50,"fluency":55,"cefr":"B1"}\n\nUser objectives: ${objectives.join(", ")}.${vocabHint}`;
     try {
@@ -465,7 +465,7 @@ function App() {
                   <div key={i} className="msg-in" style={{display:"flex",flexDirection:m.role==="user"?"row-reverse":"row",alignItems:"flex-end",gap:8}}>
                     {m.role==="assistant" && <div style={{width:32,height:32,borderRadius:"50%",background:ACC+"33",border:`1px solid ${ACC}66`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:13,color:ACC,fontWeight:700,flexShrink:0}}>AI</div>}
                     <div style={{maxWidth:"78%",padding:"10px 14px",borderRadius:m.role==="user"?"16px 16px 4px 16px":"16px 16px 16px 4px",background:m.role==="user"?ACC+"33":CARD2,color:TXT,fontSize:14,lineHeight:1.6,border:`1px solid ${m.role==="user"?ACC+"44":BORDER}`}}>
-                      <div style={{whiteSpace:"pre-wrap"}}>{m.text}</div>
+                      <div style={{whiteSpace:"pre-wrap"}}>{m.text.split(/\*\*(.+?)\*\*/g).map((part,j)=>j%2?<strong key={j} style={{color:ACC}}>{part}</strong>:part)}</div>
                       <div style={{fontSize:10,color:TXTT,marginTop:4,textAlign:"right"}}>{m.ts}</div>
                     </div>
                   </div>
