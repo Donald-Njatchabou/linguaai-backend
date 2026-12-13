@@ -54,7 +54,7 @@ class ChatRequest(BaseModel):
 
 class VocabList(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    words: List[str] = Field(min_length=1, max_length=5000)
+    words: List[str] = Field(min_length=1, max_length=30000)
 
 
 def require_password(x_app_password: str = Header(default="")):

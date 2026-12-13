@@ -135,11 +135,12 @@ function App() {
   const [input, setInput] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [feedback, setFeedback] = React.useState([]);
-  const [vocab, setVocab] = React.useState([]);
+  const [activeLists, setActiveLists] = React.useState([]);
+  // Vocabulaire = réunion des listes actives, sans doublons
+  const vocab = React.useMemo(()=>[...new Set(activeLists.flatMap(l=>l.words))].map(w=>({word:w})), [activeLists]);
   const [listsOpen, setListsOpen] = React.useState(false);
   const [lists, setLists] = React.useState(null);
   const [listsErr, setListsErr] = React.useState("");
-  const [activeList, setActiveList] = React.useState(null);
   const [cefr, setCefr] = React.useState("A2");
   const [stats, setStats] = React.useState({grammar:40,vocabulary:30,fluency:25,msgs:0,corrections:0,quizDone:0});
   const [objectives, setObjectives] = React.useState(["Maîtriser les idioms courants","Élargir le vocabulaire académique (TOEFL)","Améliorer la fluidité conversationnelle"]);
@@ -190,7 +191,7 @@ function App() {
     setInput("");
     setLoading(true);
     inputRef.current?.focus();
-    const vocabHint = vocab.length>0 ? `\n\nUser's vocabulary list (weave naturally): ${vocab.slice(0,25).map(v=>v.word).join(", ")}.` : "";
+    const vocabHint = vocab.length>0 ? `\n\nUser's vocabulary list (weave naturally): ${sample(vocab,25).map(v=>v.word).join(", ")}.` : "";
     const history = [...messages,userMsg].slice(-12).map(m=>({role:m.role==="assistant"?"assistant":"user",content:m.text}));
     const sys = `You are LinguaAI — the user's absolute best friend AND the world's greatest language tutor. Warm, witty, intellectually stimulating, deeply human. Target language: ${lang.label}. Always reply naturally in ${lang.label}.\n\nAfter your natural reply, append:\n\n---FEEDBACK---\nList feedback items (✅ praise, ⚠️ corrections), 1-4 items max.\n\n---SCORES---\nJSON only: {"grammar":65,"vocabulary":50,"fluency":55,"cefr":"B1"}\n\nUser objectives: ${objectives.join(", ")}.${vocabHint}`;
     try {
@@ -267,16 +268,17 @@ function App() {
   }
 
   async function saveList(fileName, words) {
-    const kept = words.slice(0,5000).map(v=>v.word.slice(0,200));
+    const kept = words.slice(0,30000).map(v=>v.word.slice(0,200));
     const title = fileName.slice(0,200);
-    setVocab(kept.map(w=>({word:w})));
+    const cut = words.length>kept.length ? ` (limité à ${kept.length} sur ${words.length})` : "";
+    const tmpId = `local-${Date.now()}`;
+    setActiveLists(p=>[...p,{id:tmpId, name:title, words:kept}]);
     setImportMsg("✅ Sauvegarde en cours…");
     try {
       const {id} = await api("/api/lists", {method:"POST", body:JSON.stringify({name:title, words:kept})});
-      setActiveList({id, name:title});
-      flash(`✅ ${kept.length} mots importés et sauvegardés !`);
+      setActiveLists(p=>p.map(l=>l.id===tmpId?{...l,id}:l));
+      flash(`✅ ${kept.length} mots importés et sauvegardés !${cut}`);
     } catch(e) {
-      setActiveList(null);
       flash(`❌ Mots utilisables, mais non sauvegardés : ${e.message}`);
     }
   }
@@ -289,15 +291,14 @@ function App() {
 
   function openLists() { setListsOpen(true); loadLists(); }
 
-  async function chooseList(item) {
+  const isActive = id => activeLists.some(l=>l.id===id);
+
+  async function toggleList(item) {
     setListsErr("");
+    if (isActive(item.id)) { setActiveLists(p=>p.filter(l=>l.id!==item.id)); return; }
     try {
       const data = await api(`/api/lists/${item.id}`);
-      setVocab(data.words.map(w=>({word:w})));
-      setActiveList({id:item.id, name:data.name});
-      seenQuiz.current = [];
-      setListsOpen(false);
-      flash(`✅ Liste « ${data.name} » activée (${data.words.length} mots)`);
+      setActiveLists(p=>[...p.filter(l=>l.id!==item.id),{id:item.id, name:data.name, words:data.words}]);
     } catch(e) { setListsErr(e.message); }
   }
 
@@ -307,7 +308,7 @@ function App() {
     try {
       await api(`/api/lists/${item.id}`, {method:"DELETE"});
       setLists(p=>p.filter(l=>l.id!==item.id));
-      if (activeList?.id===item.id) { setVocab([]); setActiveList(null); }
+      setActiveLists(p=>p.filter(l=>l.id!==item.id));
     } catch(e) { setListsErr(e.message); }
   }
 
@@ -597,17 +598,18 @@ function App() {
       {listsOpen && (
         <div style={{position:"fixed",inset:0,background:"#000a",zIndex:50,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={()=>setListsOpen(false)}>
           <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:16,padding:20,maxWidth:480,width:"100%",maxHeight:"80vh",overflowY:"auto"}} onClick={e=>e.stopPropagation()}>
-            <div style={{fontWeight:700,fontSize:16,color:ACC,marginBottom:14}}>📚 Mes listes</div>
+            <div style={{fontWeight:700,fontSize:16,color:ACC,marginBottom:6}}>📚 Mes listes</div>
+            <div style={{fontSize:12,color:TXTS,marginBottom:14}}>Tu peux activer plusieurs listes en même temps. Actives : {activeLists.length} ({vocab.length} mots sans doublons)</div>
             {listsErr && <div style={{color:"#fca5a5",fontSize:13,marginBottom:10}}>{listsErr}</div>}
             {lists===null && <div style={{color:TXTS,fontSize:13}}>Chargement…</div>}
             {lists && lists.length===0 && !listsErr && <div style={{color:TXTS,fontSize:13}}>Aucune liste pour l'instant. Importe un fichier.</div>}
             {lists && lists.map(l=>(
-              <div key={l.id} style={{display:"flex",gap:8,alignItems:"center",marginBottom:8,padding:12,borderRadius:10,background:CARD2,border:`1px solid ${activeList?.id===l.id?ACC:BORDER}`}}>
+              <div key={l.id} style={{display:"flex",gap:8,alignItems:"center",marginBottom:8,padding:12,borderRadius:10,background:CARD2,border:`1px solid ${isActive(l.id)?ACC:BORDER}`}}>
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{fontSize:13,color:TXT,wordBreak:"break-word"}}>{l.name}</div>
-                  <div style={{fontSize:11,color:TXTT}}>{new Date(l.created_at).toLocaleDateString("fr-FR")} · {l.count} mots{activeList?.id===l.id?" · active":""}</div>
+                  <div style={{fontSize:11,color:TXTT}}>{new Date(l.created_at).toLocaleDateString("fr-FR")} · {l.count} mots{isActive(l.id)?" · active":""}</div>
                 </div>
-                <button onClick={()=>chooseList(l)} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${ACC}`,background:ACC+"22",color:ACC,cursor:"pointer"}}>Utiliser</button>
+                <button onClick={()=>toggleList(l)} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:`1px solid ${ACC}`,background:isActive(l.id)?ACC:ACC+"22",color:isActive(l.id)?"#fff":ACC,cursor:"pointer"}}>{isActive(l.id)?"✓ Activée":"Activer"}</button>
                 <button onClick={()=>removeList(l)} style={{fontSize:12,padding:"5px 10px",borderRadius:8,border:"1px solid #7f1d1d",background:"#450a0a",color:"#fca5a5",cursor:"pointer"}}>Supprimer</button>
               </div>
             ))}
